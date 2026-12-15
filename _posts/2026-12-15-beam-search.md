@@ -7,9 +7,15 @@ math: true
 toc: true
 ---
 
-A model gives its first token a 60% chance of being **A** and a 40% chance of being **B**. Which one starts the most probable two-token sequence? We need one more piece of information: how much probability each prefix assigns to its best continuation.
+## Why use beam decoding?
 
-Suppose **A** spreads its probability across several plausible endings, while **B** puts almost all of its probability on **Y**. Greedy decoding has already committed to **A**. Beam search with width two can wait one more step before choosing. Here is exactly what that extra slot buys.
+Imagine translating a sentence into English. After reading the source, a model might give “The” a slight edge over “A” as the first word. What you need is a complete translation. To score one, the decoder has to follow its first word, ask the model what comes next, and repeat. A promising opening can lead to several equally uncertain continuations. A close runner-up can lead to one that the model predicts with high confidence.
+
+One way to find the most probable translation under the model would be to score every possible sequence. Even a toy vocabulary of 100 tokens gives $$100^{10}=10^{20}$$ possible ten-token sequences. **Greedy decoding** makes this affordable by keeping only the best next token at each step. The price is an irreversible decision: once it chooses “The”, no continuation beginning with “A” can win.
+
+**Beam decoding**, also called **beam search**, gives the decoder a small budget for alternatives. With a beam width of two, it keeps the two highest-scoring prefixes at each step. That gives a second-place opening another chance while keeping the number of prefixes carried forward bounded. A later section shows where even this wider search can miss the most probable sequence.
+
+Let’s shrink the translation problem to a tree we can inspect in full. The model assigns **A** a 60% chance and **B** a 40% chance. What would B need to do on the next step to win?
 
 ## Follow the two branches
 
