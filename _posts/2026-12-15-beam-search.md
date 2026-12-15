@@ -203,7 +203,7 @@ if __name__ == "__main__":
 ```
 {: file="beam_search.py" }
 
-Run with beam width two and a score gap of 0.40. If needed, install NumPy with `python3 -m pip install numpy`. [Download beam_search.py]({{ '/assets/examples/beam_search.py' | relative_url }}).
+Run with beam width two and a score gap of 0.40. If needed, install NumPy with `python3 -m pip install numpy`.
 
 ```bash
 python3 beam_search.py --input tree.json --beam-width 2 --prune-delta 0.40
@@ -313,7 +313,7 @@ if __name__ == "__main__":
 ```
 {: file="beam_search_torch.py" }
 
-Run with beam width two and a score gap of 0.40. If needed, install PyTorch with `python3 -m pip install torch`. [Download beam_search_torch.py]({{ '/assets/examples/beam_search_torch.py' | relative_url }}).
+Run with beam width two and a score gap of 0.40. If needed, install PyTorch with `python3 -m pip install torch`.
 
 ```bash
 python3 beam_search_torch.py --input tree.json --beam-width 2 --prune-delta 0.40
