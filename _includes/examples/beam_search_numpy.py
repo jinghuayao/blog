@@ -34,8 +34,15 @@ def beam_search(step, prompt, beam_width=2, prune_delta=float("inf"),
         if not candidates:
             return []
         candidates.sort(key=lambda item: item[1], reverse=True)
-        cutoff = candidates[0][1] - prune_delta
+        # Compare every candidate to the global leader at this depth.
+        best_score = candidates[0][1]
+        cutoff = best_score - prune_delta
         beams = [(seq, s) for seq, s in candidates[:beam_width] if s >= cutoff]
         if all(seq and seq[-1] == eos_id for seq, _ in beams):
             break
     return beams
+
+
+def step(prefix):
+    with np.errstate(divide="ignore"):
+        return np.log(ROWS[prefix])

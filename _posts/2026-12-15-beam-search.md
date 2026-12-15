@@ -72,13 +72,37 @@ This gives the threshold a concrete interpretation. With $$\Delta=\log 2$$, a ca
 
 Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.60/0.40) \approx 0.405465$$. With a cutoff of 0.40, B is gone before the model can propose Y. At 0.41, it gets another turn.
 
+<style>
+.language-python .code-header button {
+  width: auto;
+  padding: 0 .65rem;
+  color: var(--text-color);
+  border-color: var(--btn-border-color);
+}
+.language-python .code-header button::after {
+  content: "Copy code";
+  margin-left: .35rem;
+  font-size: .875rem;
+}
+.language-python .code-header button[timeout]::after {
+  content: "Copied!";
+}
+.language-python .code-header button:focus-visible {
+  outline: 2px solid var(--link-color);
+}
+</style>
+
 ## NumPy implementation
 
 The decoder accepts a `step(prefix)` function that returns one logit per token. Use `-inf` to mask an impossible token. Subtracting the largest finite logit before exponentiating keeps the normalization numerically stable. The result is a list of token sequences and their cumulative log scores, highest first. [Download the standalone NumPy script]({{ '/assets/examples/beam_search.py' | relative_url }}).
 
 ```python
 {% include examples/beam_search_numpy.py %}
+
+
+{% include examples/beam_search_demo.py %}
 ```
+{: file="beam_search.py" }
 
 ## PyTorch implementation
 
@@ -86,11 +110,15 @@ The same interface works with a model returning a PyTorch tensor. Log-softmax an
 
 ```python
 {% include examples/beam_search_torch.py %}
+
+
+{% include examples/beam_search_demo.py %}
 ```
+{: file="beam_search_torch.py" }
 
 ## Run the comparison
 
-Each download includes the tree above and a command-line runner. Install the dependency for the version you want (`python3 -m pip install numpy` or `python3 -m pip install torch`), then run these commands from the folder where you saved the scripts:
+Each code block includes the example tree and command-line runner. Use **Copy code** in the block’s header and save it under the displayed filename. Install the dependency for the version you want (`python3 -m pip install numpy` or `python3 -m pip install torch`), then run these commands from the folder where you saved the scripts:
 
 ```bash
 python3 beam_search.py       --beam-width 2 --prune-delta 0.40
