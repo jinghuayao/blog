@@ -1,5 +1,6 @@
 import argparse
-from math import exp
+import json
+from math import exp, isclose, isfinite
 
 import numpy as np
 

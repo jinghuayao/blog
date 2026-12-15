@@ -95,7 +95,19 @@ Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.6
 
 ## Run the example
 
-Choose [NumPy](#numpy-implementation) or [PyTorch](#pytorch-implementation). Each code block is a complete Python script. Use **Copy code**, save the file under the name shown, and run the command beneath it.
+Both implementations are printed in full below. Copy the [NumPy](#numpy-implementation) or [PyTorch](#pytorch-implementation) block into the file named in its header. Both read the same example input.
+
+### Example input
+
+Save this as `tree.json` in the same directory as the script. The columns are **A, B, X, Y, Z**, in that order. The `start` row gives the first-token probabilities. The other rows give the next-token probabilities after A or B. A zero marks an impossible token.
+
+```json
+{
+  "start": [0.60, 0.40, 0.00, 0.00, 0.00],
+  "A":     [0.00, 0.00, 0.50, 0.30, 0.20],
+  "B":     [0.00, 0.00, 0.06, 0.90, 0.04]
+}
+```
 
 ### NumPy implementation
 
@@ -103,7 +115,8 @@ The callback returns one logit per token. A value of `-inf` masks an impossible 
 
 ```python
 import argparse
-from math import exp
+import json
+from math import exp, isclose, isfinite
 
 import numpy as np
 
@@ -165,7 +178,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--beam-width", type=int, default=2)
     parser.add_argument("--prune-delta", type=float, default=float("inf"))
+    parser.add_argument("--input", help="JSON file with start, A, and B probability rows")
     args = parser.parse_args()
+    if args.input:
+        with open(args.input, encoding="utf-8") as source:
+            data = json.load(source)
+        for prefix, key in [((), "start"), ((0,), "A"), ((1,), "B")]:
+            row = data[key]
+            allowed = (0, 1) if key == "start" else (2, 3, 4)
+            if (len(row) != len(TOKENS)
+                    or any(not isfinite(p) or p < 0 for p in row)
+                    or any(p for i, p in enumerate(row) if i not in allowed)
+                    or not isclose(sum(row), 1.0)):
+                parser.error(f"Invalid {key} row: expected probabilities for the two-step tree")
+            ROWS[prefix] = row
+
     for depth in (1, 2):
         beams = beam_search(step, (), args.beam_width, args.prune_delta, depth)
         labels = []
@@ -179,7 +206,7 @@ if __name__ == "__main__":
 Run with beam width two and a score gap of 0.40. If needed, install NumPy with `python3 -m pip install numpy`. [Download beam_search.py]({{ '/assets/examples/beam_search.py' | relative_url }}).
 
 ```bash
-python3 beam_search.py --beam-width 2 --prune-delta 0.40
+python3 beam_search.py --input tree.json --beam-width 2 --prune-delta 0.40
 ```
 
 ```text
@@ -193,7 +220,8 @@ The callback returns a tensor of logits. PyTorch normalizes and ranks tokens on 
 
 ```python
 import argparse
-from math import exp
+import json
+from math import exp, isclose, isfinite
 
 import torch
 
@@ -260,7 +288,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--beam-width", type=int, default=2)
     parser.add_argument("--prune-delta", type=float, default=float("inf"))
+    parser.add_argument("--input", help="JSON file with start, A, and B probability rows")
     args = parser.parse_args()
+    if args.input:
+        with open(args.input, encoding="utf-8") as source:
+            data = json.load(source)
+        for prefix, key in [((), "start"), ((0,), "A"), ((1,), "B")]:
+            row = data[key]
+            allowed = (0, 1) if key == "start" else (2, 3, 4)
+            if (len(row) != len(TOKENS)
+                    or any(not isfinite(p) or p < 0 for p in row)
+                    or any(p for i, p in enumerate(row) if i not in allowed)
+                    or not isclose(sum(row), 1.0)):
+                parser.error(f"Invalid {key} row: expected probabilities for the two-step tree")
+            ROWS[prefix] = row
+
     for depth in (1, 2):
         beams = beam_search(step, (), args.beam_width, args.prune_delta, depth)
         labels = []
@@ -274,7 +316,7 @@ if __name__ == "__main__":
 Run with beam width two and a score gap of 0.40. If needed, install PyTorch with `python3 -m pip install torch`. [Download beam_search_torch.py]({{ '/assets/examples/beam_search_torch.py' | relative_url }}).
 
 ```bash
-python3 beam_search_torch.py --beam-width 2 --prune-delta 0.40
+python3 beam_search_torch.py --input tree.json --beam-width 2 --prune-delta 0.40
 ```
 
 ```text
@@ -282,16 +324,39 @@ step 1: A=0.600
 step 2: AX=0.300
 ```
 
-### Compare pruning thresholds
+### Test the result
 
-Change `0.40` to `0.41` in either command and B survives:
+The 0.40 run above checks a case where pruning removes B. To check both sides of the cutoff automatically, save the following as `test_tree.py` beside `tree.json`. It executes the script you name and compares its complete output against the two hand-calculated traces.
 
-```text
-step 1: A=0.600, B=0.400
-step 2: BY=0.360, AX=0.300
+```python
+import subprocess
+import sys
+
+script = sys.argv[1]
+expected = {
+    "0.40": ["step 1: A=0.600", "step 2: AX=0.300"],
+    "0.41": ["step 1: A=0.600, B=0.400", "step 2: BY=0.360, AX=0.300"],
+}
+for delta, trace in expected.items():
+    command = [sys.executable, script, "--input", "tree.json",
+               "--beam-width", "2", "--prune-delta", delta]
+    actual = subprocess.check_output(command, text=True).splitlines()
+    if actual != trace:
+        raise AssertionError(f"delta={delta}: expected {trace}, got {actual}")
+print(f"PASS: {script} matched both pruning thresholds")
+```
+{: file="test_tree.py" }
+
+Run the test for the implementation you copied:
+
+```bash
+python3 test_tree.py beam_search.py
+python3 test_tree.py beam_search_torch.py
 ```
 
-Try `--beam-width 1` with the default infinite score gap to reproduce greedy decoding. Then try moving probability mass in the B row of the script: set X to 0.30 and Y to 0.66. BY now scores $$0.40 \times 0.66=0.264$$, so AX wins even when both prefixes survive.
+Each invocation prints `PASS` with its script name. At 0.40 the best surviving path is AX (0.30). At 0.41, B survives long enough for BY (0.36) to win.
+
+Try changing the B row in `tree.json` to `[0, 0, 0.30, 0.66, 0.04]` and rerunning either decoder. BY now scores $$0.40 \times 0.66=0.264$$, so AX wins even when both prefixes survive. The test above checks the original input.
 
 ## Using a language model
 
@@ -300,7 +365,7 @@ Replace the example’s `step` with a callback that returns **next-token logits 
 Two details matter when moving beyond the fixed-depth tree:
 
 - **Completion.** Pass the model’s end-of-sequence token as `eos_id`. A completed path occupies a beam slot and keeps its score while other paths grow. Search stops when every survivor is complete or `max_steps` is reached. At the step limit, check the final token if you require completed sequences.
-- **Vocabulary size.** Only the best $$K$$ children of each parent can be needed in the global top $$K$$, since every lower-ranked child has at least $$K$$ siblings scoring as highly. The examples use stable full sorts to make ties reproducible. For larger vocabularies, my repository versions use partial selection with NumPy’s `argpartition` and PyTorch’s `topk`. Equal scores at the cutoff can yield different token choices. [NumPy source](https://github.com/jinghuayao/ML_interview/blob/8eabbe4996ee5f00d54df0899cc8455d57121b86/decoding_search/numpy_beam_search.py) · [PyTorch source](https://github.com/jinghuayao/ML_interview/blob/8eabbe4996ee5f00d54df0899cc8455d57121b86/decoding_search/pytorch_beam_search.py)
+- **Vocabulary size.** Only the best $$K$$ children of each parent can be needed in the global top $$K$$, since every lower-ranked child has at least $$K$$ siblings scoring as highly. The examples use stable full sorts to make ties reproducible. For larger vocabularies, partial selection with NumPy’s `argpartition` or PyTorch’s `topk` can reduce sorting work. Ties at the cutoff may select different tokens.
 
 ## When width two still misses
 
