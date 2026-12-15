@@ -4,5 +4,6 @@ icon: fas fa-info-circle
 order: 4
 ---
 
-> Add Markdown syntax content to file `_tabs/about.md`{: .filepath } and it will show up on this page.
-{: .prompt-tip }
+I write about how machine learning algorithms work, with derivations, diagrams, and examples you can run.
+
+[Visit my homepage](https://jinghuayao.github.io/) for my research, publications, and background.
