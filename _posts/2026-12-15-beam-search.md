@@ -84,13 +84,14 @@ Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.6
   margin-left: .35rem;
   font-size: .875rem;
 }
-.language-python .code-header button[timeout]::after {
-  content: "Copied!";
+.language-python .code-header button[data-copy-status]::after {
+  content: attr(data-copy-status);
 }
 .language-python .code-header button:focus-visible {
   outline: 2px solid var(--link-color);
 }
 </style>
+<script defer src="{{ '/assets/js/copy-beam-search.js' | relative_url }}"></script>
 
 ## NumPy implementation
 
