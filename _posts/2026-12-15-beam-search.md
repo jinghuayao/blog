@@ -95,7 +95,7 @@ Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.6
 
 ## Run the example
 
-Both implementations are printed in full below. Copy the [NumPy](#numpy-implementation) or [PyTorch](#pytorch-implementation) block into the file named in its header. Both read the same example input.
+Both implementations are printed in full below as Python code blocks. Copy the NumPy or PyTorch block into the file named in its header. Both read the same example input.
 
 ### Example input
 
