@@ -93,45 +93,196 @@ Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.6
 </style>
 <script defer src="{{ '/assets/js/copy-beam-search.js' | relative_url }}"></script>
 
-## NumPy implementation
+## Run the example
 
-The decoder accepts a `step(prefix)` function that returns one logit per token. Use `-inf` to mask an impossible token. Subtracting the largest finite logit before exponentiating keeps the normalization numerically stable. The result is a list of token sequences and their cumulative log scores, highest first. [Download the standalone NumPy script]({{ '/assets/examples/beam_search.py' | relative_url }}).
+Choose [NumPy](#numpy-implementation) or [PyTorch](#pytorch-implementation). Each code block is a complete Python script. Use **Copy code**, save the file under the name shown, and run the command beneath it.
+
+### NumPy implementation
+
+The callback returns one logit per token. A value of `-inf` masks an impossible token. The decoder adds log probabilities to each prefix score before pruning across parents.
 
 ```python
-{% include examples/beam_search_numpy.py %}
+import argparse
+from math import exp
+
+import numpy as np
 
 
-{% include examples/beam_search_demo.py %}
+def beam_search(step, prompt, beam_width=2, prune_delta=float("inf"),
+                max_steps=2, eos_id=None):
+    """step(prefix) returns 1-D logits; results are (token tuple, log score)."""
+    if beam_width < 1 or max_steps < 0 or not prune_delta >= 0:
+        raise ValueError("Require beam_width >= 1, max_steps >= 0, prune_delta >= 0")
+
+    beams = [(tuple(prompt), 0.0)]
+    for _ in range(max_steps):
+        candidates = []
+        for prefix, score in beams:
+            if prefix and prefix[-1] == eos_id:
+                candidates.append((prefix, score))
+                continue
+
+            logits = np.asarray(step(prefix), dtype=np.float64)
+            if logits.ndim != 1 or np.isnan(logits).any() or np.isposinf(logits).any():
+                raise ValueError("Expected a vector of finite logits or -inf")
+            valid = np.flatnonzero(np.isfinite(logits))
+            if not valid.size:
+                continue
+            shifted = logits[valid] - logits[valid].max()
+            log_probs = shifted - np.log(np.exp(shifted).sum())
+
+            k = min(beam_width, valid.size)
+            for j in np.argsort(-log_probs, kind="stable")[:k]:
+                candidates.append((prefix + (int(valid[j]),), score + log_probs[j]))
+
+        if not candidates:
+            return []
+        candidates.sort(key=lambda item: item[1], reverse=True)
+        # Compare every candidate to the global leader at this depth.
+        best_score = candidates[0][1]
+        cutoff = best_score - prune_delta
+        beams = [(seq, s) for seq, s in candidates[:beam_width] if s >= cutoff]
+        if all(seq and seq[-1] == eos_id for seq, _ in beams):
+            break
+    return beams
+
+
+def step(prefix):
+    with np.errstate(divide="ignore"):
+        return np.log(ROWS[prefix])
+
+
+# Token IDs in the table are the positions of A, B, X, Y, Z.
+TOKENS = "ABXYZ"
+ROWS = {
+    ():   [0.60, 0.40, 0.00, 0.00, 0.00],
+    (0,): [0.00, 0.00, 0.50, 0.30, 0.20],
+    (1,): [0.00, 0.00, 0.06, 0.90, 0.04],
+}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--beam-width", type=int, default=2)
+    parser.add_argument("--prune-delta", type=float, default=float("inf"))
+    args = parser.parse_args()
+    for depth in (1, 2):
+        beams = beam_search(step, (), args.beam_width, args.prune_delta, depth)
+        labels = []
+        for prefix, score in beams:
+            name = "".join(TOKENS[token] for token in prefix)
+            labels.append(f"{name}={exp(score):.3f}")
+        print(f"step {depth}: " + ", ".join(labels))
 ```
 {: file="beam_search.py" }
 
-## PyTorch implementation
-
-The same interface works with a model returning a PyTorch tensor. Log-softmax and token ranking run on the tensor’s device. Only the selected token IDs and scores are copied into Python for the short beam list. Both examples use stable sorting so tied tokens follow vocabulary order within a parent, and tied children across parents follow the current beam order. [Download the standalone PyTorch script]({{ '/assets/examples/beam_search_torch.py' | relative_url }}).
-
-```python
-{% include examples/beam_search_torch.py %}
-
-
-{% include examples/beam_search_demo.py %}
-```
-{: file="beam_search_torch.py" }
-
-## Run the comparison
-
-Each code block includes the example tree and command-line runner. Use **Copy code** in the block’s header and save it under the displayed filename. Install the dependency for the version you want (`python3 -m pip install numpy` or `python3 -m pip install torch`), then run these commands from the folder where you saved the scripts:
+Run with beam width two and a score gap of 0.40. If needed, install NumPy with `python3 -m pip install numpy`. [Download beam_search.py]({{ '/assets/examples/beam_search.py' | relative_url }}).
 
 ```bash
-python3 beam_search.py       --beam-width 2 --prune-delta 0.40
-python3 beam_search_torch.py --beam-width 2 --prune-delta 0.40
+python3 beam_search.py --beam-width 2 --prune-delta 0.40
 ```
-
-Both print:
 
 ```text
 step 1: A=0.600
 step 2: AX=0.300
 ```
+
+### PyTorch implementation
+
+The callback returns a tensor of logits. PyTorch normalizes and ranks tokens on the tensor’s device. The decoder applies the same global score cutoff as the NumPy version.
+
+```python
+import argparse
+from math import exp
+
+import torch
+
+
+@torch.inference_mode()
+def beam_search(step, prompt, beam_width=2, prune_delta=float("inf"),
+                max_steps=2, eos_id=None):
+    """step(prefix) returns 1-D logits; results are (token tuple, log score)."""
+    if beam_width < 1 or max_steps < 0 or not prune_delta >= 0:
+        raise ValueError("Require beam_width >= 1, max_steps >= 0, prune_delta >= 0")
+
+    beams = [(tuple(prompt), 0.0)]
+    for _ in range(max_steps):
+        candidates = []
+        for prefix, score in beams:
+            if prefix and prefix[-1] == eos_id:
+                candidates.append((prefix, score))
+                continue
+
+            logits = step(prefix)
+            if logits.ndim != 1 or not logits.is_floating_point():
+                raise ValueError("Expected a vector of floating-point logits")
+            if torch.isnan(logits).any() or torch.isposinf(logits).any():
+                raise ValueError("Logits may be finite or -inf")
+            valid = torch.where(torch.isfinite(logits))[0]
+            if valid.numel() == 0:
+                continue
+            values = logits[valid]
+            if values.dtype in (torch.float16, torch.bfloat16):
+                values = values.float()
+            log_probs = torch.log_softmax(values, dim=0)
+
+            k = min(beam_width, valid.numel())
+            order = torch.argsort(log_probs, descending=True, stable=True)[:k]
+            for token, lp in zip(valid[order].tolist(), log_probs[order].tolist()):
+                candidates.append((prefix + (token,), score + lp))
+
+        if not candidates:
+            return []
+        candidates.sort(key=lambda item: item[1], reverse=True)
+        # Compare every candidate to the global leader at this depth.
+        best_score = candidates[0][1]
+        cutoff = best_score - prune_delta
+        beams = [(seq, s) for seq, s in candidates[:beam_width] if s >= cutoff]
+        if all(seq and seq[-1] == eos_id for seq, _ in beams):
+            break
+    return beams
+
+
+def step(prefix):
+    return torch.tensor(ROWS[prefix], dtype=torch.float64).log()
+
+
+# Token IDs in the table are the positions of A, B, X, Y, Z.
+TOKENS = "ABXYZ"
+ROWS = {
+    ():   [0.60, 0.40, 0.00, 0.00, 0.00],
+    (0,): [0.00, 0.00, 0.50, 0.30, 0.20],
+    (1,): [0.00, 0.00, 0.06, 0.90, 0.04],
+}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--beam-width", type=int, default=2)
+    parser.add_argument("--prune-delta", type=float, default=float("inf"))
+    args = parser.parse_args()
+    for depth in (1, 2):
+        beams = beam_search(step, (), args.beam_width, args.prune_delta, depth)
+        labels = []
+        for prefix, score in beams:
+            name = "".join(TOKENS[token] for token in prefix)
+            labels.append(f"{name}={exp(score):.3f}")
+        print(f"step {depth}: " + ", ".join(labels))
+```
+{: file="beam_search_torch.py" }
+
+Run with beam width two and a score gap of 0.40. If needed, install PyTorch with `python3 -m pip install torch`. [Download beam_search_torch.py]({{ '/assets/examples/beam_search_torch.py' | relative_url }}).
+
+```bash
+python3 beam_search_torch.py --beam-width 2 --prune-delta 0.40
+```
+
+```text
+step 1: A=0.600
+step 2: AX=0.300
+```
+
+### Compare pruning thresholds
 
 Change `0.40` to `0.41` in either command and B survives:
 
