@@ -1,6 +1,6 @@
 ---
 title: "Beam search, one branch at a time"
-description: "Follow six paths through a two-token model, derive the beam score, and run the NumPy example that shows why the second-ranked branch wins."
+description: "Follow six paths through a two-token model, derive the beam score, and implement beam width and score-gap pruning in NumPy and PyTorch."
 categories: [Machine Learning, Decoding]
 tags: [beam-search, numpy, pytorch]
 math: true
@@ -45,34 +45,76 @@ The logarithm is strictly increasing, so ranking paths by log score gives the sa
 
 At each depth we extend every retained prefix, then keep the highest-scoring $$K$$ extensions across the whole set. For our six endpoints the sorted probabilities are **BY 0.360**, **AX 0.300**, AY 0.180, AZ 0.120, BX 0.024, and BZ 0.016. Their sum is one because the tree contains every possible two-token outcome.
 
-## Run the example
+## Two controls for keeping a path
 
-The code keeps log scores internally and prints probabilities so you can compare the trace with the tree. Save the script, install NumPy if needed with `python3 -m pip install numpy`, then run `python3 beam_search.py`. [Download the Python example]({{ '/assets/examples/beam_search.py' | relative_url }}).
+**Beam width** (`beam_width`, or $$K$$) caps the number of surviving paths after each step. **Score-gap pruning** (`prune_delta`, or $$\Delta$$) can leave some of those slots empty. If the best candidate at this step has log score $$s_*$$, a path survives only if it ranks in the top $$K$$ and meets this cutoff:
+
+$$
+s \ge s_* - \Delta
+\quad\Longleftrightarrow\quad
+P(\text{path}) \ge P(\text{best path})\,e^{-\Delta}.
+$$
+
+This gives the threshold a concrete interpretation. With $$\Delta=\log 2$$, a candidate must be at least half as probable as the leader. Set the threshold to infinity to disable score-gap pruning. A threshold of zero keeps only candidates tied for the best score, up to the width limit.
+
+| Beam width | Score gap | After the first token | After the second token |
+|:--|:--|:--|:--|
+| 1 | ∞ | A (0.60) | AX (0.30) |
+| 2 | ∞ | A (0.60), B (0.40) | **BY (0.36)**, AX (0.30) |
+| 2 | 0.40 | A (0.60) | **AX (0.30)** |
+| 2 | 0.41 | A (0.60), B (0.40) | **BY (0.36)**, AX (0.30) |
+
+Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.60/0.40) \approx 0.405465$$. With a cutoff of 0.40, B is gone before the model can propose Y. At 0.41, it gets another turn.
+
+## NumPy implementation
+
+The decoder accepts a `step(prefix)` function that returns one logit per token. Use `-inf` to mask an impossible token. Subtracting the largest finite logit before exponentiating keeps the normalization numerically stable. The result is a list of token sequences and their cumulative log scores, highest first. [Download the standalone NumPy script]({{ '/assets/examples/beam_search.py' | relative_url }}).
 
 ```python
-{% include examples/beam_search.py %}
+{% include examples/beam_search_numpy.py %}
 ```
+
+## PyTorch implementation
+
+The same interface works with a model returning a PyTorch tensor. Log-softmax and token ranking run on the tensor’s device. Only the selected token IDs and scores are copied into Python for the short beam list. Both examples use stable sorting so tied tokens follow vocabulary order within a parent, and tied children across parents follow the current beam order. [Download the standalone PyTorch script]({{ '/assets/examples/beam_search_torch.py' | relative_url }}).
+
+```python
+{% include examples/beam_search_torch.py %}
+```
+
+## Run the comparison
+
+Each download includes the tree above and a command-line runner. Install the dependency for the version you want (`python3 -m pip install numpy` or `python3 -m pip install torch`), then run these commands from the folder where you saved the scripts:
+
+```bash
+python3 beam_search.py       --beam-width 2 --prune-delta 0.40
+python3 beam_search_torch.py --beam-width 2 --prune-delta 0.40
+```
+
+Both print:
 
 ```text
-width 1, step 1: A=0.600
-width 1, step 2: AX=0.300
-width 2, step 1: A=0.600, B=0.400
-width 2, step 2: BY=0.360, AX=0.300
+step 1: A=0.600
+step 2: AX=0.300
 ```
 
-Try moving probability mass in the B row: set X to 0.30, Y to 0.66, and leave Z at 0.04. Before running the code, predict the winner. BY now scores $$0.40\times0.66=0.264$$, so AX wins for both widths.
+Change `0.40` to `0.41` in either command and B survives:
 
-## From probabilities to model logits
+```text
+step 1: A=0.600, B=0.400
+step 2: BY=0.360, AX=0.300
+```
 
-A language model usually returns one vector of **logits** per prefix. Apply log-softmax across the vocabulary for each prefix, then add the parent's cumulative score. This order matters: adding a constant to every logit in the B row leaves its conditional probabilities unchanged. Ranking raw logits across parents would let that arbitrary shift change the decoded sequence.
+Try `--beam-width 1` with the default infinite score gap to reproduce greedy decoding. Then try moving probability mass in the B row of the script: set X to 0.30 and Y to 0.66. BY now scores $$0.40 \times 0.66=0.264$$, so AX wins even when both prefixes survive.
 
-The full implementations make three practical choices:
+## Using a language model
 
-- **Limit expansion.** Each parent contributes at most its best $$K$$ children before the global sort. A child ranked below $$K$$ already has $$K$$ siblings scoring at least as highly. With ties, the selected identities can depend on the top-k routine. The NumPy version uses `argpartition`; the PyTorch version uses `torch.topk`.
-- **Handle completion.** A path ending in the end-of-sequence token (EOS) keeps its score and stops expanding. Completed and active paths share the same beam in these implementations. Decoding stops when every retained path is complete or the step limit is reached. At the limit, a returned path may still be unfinished.
-- **Optionally prune by score gap.** With `prune_delta=0.4`, B disappears at the first step even with two slots: $$\log(0.60/0.40)\approx0.4055$$. The default infinite cutoff lets both paths survive.
+Replace the example’s `step` with a callback that returns **next-token logits for the entire prefix**, and pass the prompt token IDs as `prompt`. Each parent needs its own log-softmax. Adding a constant to every logit in B’s row leaves its conditional probabilities unchanged, so that shift should also leave the decoded sequence unchanged.
 
-[Read the NumPy implementation](https://github.com/jinghuayao/ML_interview/blob/8eabbe4996ee5f00d54df0899cc8455d57121b86/decoding_search/numpy_beam_search.py) · [Read the PyTorch implementation](https://github.com/jinghuayao/ML_interview/blob/8eabbe4996ee5f00d54df0899cc8455d57121b86/decoding_search/pytorch_beam_search.py)
+Two details matter when moving beyond the fixed-depth tree:
+
+- **Completion.** Pass the model’s end-of-sequence token as `eos_id`. A completed path occupies a beam slot and keeps its score while other paths grow. Search stops when every survivor is complete or `max_steps` is reached. At the step limit, check the final token if you require completed sequences.
+- **Vocabulary size.** Only the best $$K$$ children of each parent can be needed in the global top $$K$$, since every lower-ranked child has at least $$K$$ siblings scoring as highly. The examples use stable full sorts to make ties reproducible. For larger vocabularies, my repository versions use partial selection with NumPy’s `argpartition` and PyTorch’s `topk`. Equal scores at the cutoff can yield different token choices. [NumPy source](https://github.com/jinghuayao/ML_interview/blob/8eabbe4996ee5f00d54df0899cc8455d57121b86/decoding_search/numpy_beam_search.py) · [PyTorch source](https://github.com/jinghuayao/ML_interview/blob/8eabbe4996ee5f00d54df0899cc8455d57121b86/decoding_search/pytorch_beam_search.py)
 
 ## When width two still misses
 
