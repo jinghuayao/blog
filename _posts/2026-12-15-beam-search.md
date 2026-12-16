@@ -4,7 +4,7 @@ description: "Follow six paths through a two-token model, derive the beam score,
 categories: [Machine Learning, Decoding]
 tags: [beam-search, numpy, pytorch]
 math: true
-toc: true
+toc: false
 ---
 
 ## Why use beam decoding?
@@ -95,268 +95,302 @@ Why does a change of 0.01 flip the winner? At step one, B trails A by $$\log(0.6
 
 ## Run the example
 
-Both implementations are printed in full below as Python code blocks. Copy the NumPy or PyTorch block into the file named in its header. Both read the same example input.
+The next two code blocks use the beam search classes in the local decoding_search folder. Each block includes a runnable example. The transition rows use log probabilities as logits, so log-softmax recovers the probabilities shown in the tree.
 
-### Example input
+### NumPy code
 
-Save this as `tree.json` in the same directory as the script. The columns are **A, B, X, Y, Z**, in that order. The `start` row gives the first-token probabilities. The other rows give the next-token probabilities after A or B. A zero marks an impossible token.
-
-```json
-{
-  "start": [0.60, 0.40, 0.00, 0.00, 0.00],
-  "A":     [0.00, 0.00, 0.50, 0.30, 0.20],
-  "B":     [0.00, 0.00, 0.06, 0.90, 0.04]
-}
-```
-
-### NumPy implementation
-
-The callback returns one logit per token. A value of `-inf` masks an impossible token. The decoder adds log probabilities to each prefix score before pruning across parents.
+Save this block as numpy_beam_search.py.
 
 ```python
 import argparse
-import json
-from math import exp, isclose, isfinite
-
 import numpy as np
+from math import isfinite
+from collections.abc import Callable
 
 
-def beam_search(step, prompt, beam_width=2, prune_delta=float("inf"),
-                max_steps=2, eos_id=None):
-    """step(prefix) returns 1-D logits; results are (token tuple, log score)."""
-    if beam_width < 1 or max_steps < 0 or not prune_delta >= 0:
-        raise ValueError("Require beam_width >= 1, max_steps >= 0, prune_delta >= 0")
-
-    beams = [(tuple(prompt), 0.0)]
-    for _ in range(max_steps):
-        candidates = []
-        for prefix, score in beams:
-            if prefix and prefix[-1] == eos_id:
-                candidates.append((prefix, score))
-                continue
-
-            logits = np.asarray(step(prefix), dtype=np.float64)
-            if logits.ndim != 1 or np.isnan(logits).any() or np.isposinf(logits).any():
-                raise ValueError("Expected a vector of finite logits or -inf")
-            valid = np.flatnonzero(np.isfinite(logits))
-            if not valid.size:
-                continue
-            shifted = logits[valid] - logits[valid].max()
-            log_probs = shifted - np.log(np.exp(shifted).sum())
-
-            k = min(beam_width, valid.size)
-            for j in np.argsort(-log_probs, kind="stable")[:k]:
-                candidates.append((prefix + (int(valid[j]),), score + log_probs[j]))
-
-        if not candidates:
-            return []
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        # Compare every candidate to the global leader at this depth.
-        best_score = candidates[0][1]
-        cutoff = best_score - prune_delta
-        beams = [(seq, s) for seq, s in candidates[:beam_width] if s >= cutoff]
-        if all(seq and seq[-1] == eos_id for seq, _ in beams):
-            break
-    return beams
+def log_softmax(logits):                    # (V,)
+    shifted = logits - np.max(logits)      # (V,)
+    return shifted - np.log(np.exp(shifted).sum())
 
 
-def step(prefix):
-    with np.errstate(divide="ignore"):
-        return np.log(ROWS[prefix])
+class BeamSearch:
+    def __init__(self, beam_width=3, eos_id=3,
+                 prune_delta=float("inf")):
+        self.beam_width = beam_width
+        self.eos_id = eos_id
+        self.prune_delta = prune_delta
 
+    def search(
+        self,
+        step: Callable[[list[int]], np.ndarray],
+        prompt: list[int],
+        max_steps=20
+    ) -> list[tuple[list[int], float]]:
 
-# Token IDs in the table are the positions of A, B, X, Y, Z.
-TOKENS = "ABXYZ"
-ROWS = {
-    ():   [0.60, 0.40, 0.00, 0.00, 0.00],
-    (0,): [0.00, 0.00, 0.50, 0.30, 0.20],
-    (1,): [0.00, 0.00, 0.06, 0.90, 0.04],
-}
+        beams = [(list(prompt), 0.0)]
+
+        for _ in range(max_steps):
+            candidates = []
+
+            for tokens, score in beams:
+
+                # Preserve completed beams
+                if tokens and tokens[-1] == self.eos_id:
+                    candidates.append((tokens, score))
+                    continue
+
+                logits = step(tokens)       # (V,)
+
+                # Validate logits
+                if (
+                    not isinstance(logits, np.ndarray)
+                    or logits.ndim != 1
+                    or logits.size == 0
+                    or not np.issubdtype(logits.dtype, np.floating)
+                ):
+                    raise ValueError("Expected nonempty 1-D floating array")
+
+                if np.isnan(logits).any() or np.isposinf(logits).any():
+                    raise ValueError("Logits contain NaN or +inf")
+
+                # Skip dead branches
+                if not np.isfinite(logits).any():
+                    continue
+
+                log_probs = log_softmax(logits)  # (V,)
+
+                k = min(self.beam_width, logits.size)
+
+                indices = np.argpartition(
+                    log_probs, -k
+                )[-k:]                          # (K,)
+
+                values = log_probs[indices]     # (K,)
+
+                for value, token in zip(
+                    values.tolist(), indices.tolist()
+                ):
+                    if isfinite(value):
+                        candidates.append(
+                            (tokens + [token], score + value)
+                        )
+
+            # Global beam width pruning
+            candidates.sort(key=lambda x: x[1], reverse=True)
+            beams = candidates[:self.beam_width]
+
+            if not beams:
+                break
+
+            # Relative best-score pruning
+            cutoff = beams[0][1] - self.prune_delta
+
+            beams = [
+                (tokens, score)
+                for tokens, score in beams
+                if score >= cutoff
+            ]
+
+            # Early stopping
+            if all(tokens[-1] == self.eos_id for tokens, _ in beams):
+                break
+
+        return beams
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--beam-width", type=int, default=2)
     parser.add_argument("--prune-delta", type=float, default=float("inf"))
-    parser.add_argument("--input", help="JSON file with start, A, and B probability rows")
     args = parser.parse_args()
-    if args.input:
-        with open(args.input, encoding="utf-8") as source:
-            data = json.load(source)
-        for prefix, key in [((), "start"), ((0,), "A"), ((1,), "B")]:
-            row = data[key]
-            allowed = (0, 1) if key == "start" else (2, 3, 4)
-            if (len(row) != len(TOKENS)
-                    or any(not isfinite(p) or p < 0 for p in row)
-                    or any(p for i, p in enumerate(row) if i not in allowed)
-                    or not isclose(sum(row), 1.0)):
-                parser.error(f"Invalid {key} row: expected probabilities for the two-step tree")
-            ROWS[prefix] = row
 
-    for depth in (1, 2):
-        beams = beam_search(step, (), args.beam_width, args.prune_delta, depth)
-        labels = []
-        for prefix, score in beams:
-            name = "".join(TOKENS[token] for token in prefix)
-            labels.append(f"{name}={exp(score):.3f}")
-        print(f"step {depth}: " + ", ".join(labels))
+    vocab = ["<bos>", "A", "B", "X", "Y", "Z", "<eos>"]
+    transitions = np.full((len(vocab), len(vocab)), -np.inf)
+    with np.errstate(divide="ignore"):
+        transitions[0] = np.log([0.0, 0.60, 0.40, 0.0, 0.0, 0.0, 0.0])
+        transitions[1] = np.log([0.0, 0.0, 0.0, 0.50, 0.30, 0.20, 0.0])
+        transitions[2] = np.log([0.0, 0.0, 0.0, 0.06, 0.90, 0.04, 0.0])
+
+    searcher = BeamSearch(
+        beam_width=args.beam_width,
+        eos_id=6,
+        prune_delta=args.prune_delta,
+    )
+    beams = searcher.search(
+        step=lambda tokens: transitions[tokens[-1]],
+        prompt=[0],
+        max_steps=2,
+    )
+
+    for tokens, score in beams:
+        sequence = " ".join(vocab[token] for token in tokens[1:])
+        print(
+            f"{sequence}: probability={np.exp(score):.3f}, "
+            f"log_score={score:.4f}"
+        )
 ```
-{: file="beam_search.py" }
 
-Run with beam width two and a score gap of 0.40. If needed, install NumPy with `python3 -m pip install numpy`.
+Run the example with a beam width of two and a score gap of 0.40:
 
 ```bash
-python3 beam_search.py --input tree.json --beam-width 2 --prune-delta 0.40
+python3 numpy_beam_search.py --beam-width 2 --prune-delta 0.40
 ```
 
-```text
-step 1: A=0.600
-step 2: AX=0.300
+It prunes B at the first step and returns AX with probability 0.30. Change the score gap to 0.41 and it keeps B:
+
+```bash
+python3 numpy_beam_search.py --beam-width 2 --prune-delta 0.41
 ```
 
-### PyTorch implementation
+The leading result is then BY with probability 0.36.
 
-The callback returns a tensor of logits. PyTorch normalizes and ranks tokens on the tensor’s device. The decoder applies the same global score cutoff as the NumPy version.
+### PyTorch code
+
+Save this block as pytorch_beam_search.py.
 
 ```python
 import argparse
-import json
-from math import exp, isclose, isfinite
-
 import torch
+from math import isfinite, log
+from collections.abc import Callable
 
 
-@torch.inference_mode()
-def beam_search(step, prompt, beam_width=2, prune_delta=float("inf"),
-                max_steps=2, eos_id=None):
-    """step(prefix) returns 1-D logits; results are (token tuple, log score)."""
-    if beam_width < 1 or max_steps < 0 or not prune_delta >= 0:
-        raise ValueError("Require beam_width >= 1, max_steps >= 0, prune_delta >= 0")
+class BeamSearch:
+    def __init__(self, beam_width=3, eos_id=3,
+                 prune_delta=float("inf")):
+        self.beam_width = beam_width
+        self.eos_id = eos_id
+        self.prune_delta = prune_delta
 
-    beams = [(tuple(prompt), 0.0)]
-    for _ in range(max_steps):
-        candidates = []
-        for prefix, score in beams:
-            if prefix and prefix[-1] == eos_id:
-                candidates.append((prefix, score))
-                continue
+    @torch.inference_mode()
+    def search(
+        self,
+        step: Callable[[list[int]], torch.Tensor],
+        prompt: list[int],
+        max_steps=20
+    ) -> list[tuple[list[int], float]]:
 
-            logits = step(prefix)
-            if logits.ndim != 1 or not logits.is_floating_point():
-                raise ValueError("Expected a vector of floating-point logits")
-            if torch.isnan(logits).any() or torch.isposinf(logits).any():
-                raise ValueError("Logits may be finite or -inf")
-            valid = torch.where(torch.isfinite(logits))[0]
-            if valid.numel() == 0:
-                continue
-            values = logits[valid]
-            if values.dtype in (torch.float16, torch.bfloat16):
-                values = values.float()
-            log_probs = torch.log_softmax(values, dim=0)
+        beams = [(list(prompt), 0.0)]
 
-            k = min(beam_width, valid.numel())
-            order = torch.argsort(log_probs, descending=True, stable=True)[:k]
-            for token, lp in zip(valid[order].tolist(), log_probs[order].tolist()):
-                candidates.append((prefix + (token,), score + lp))
+        for _ in range(max_steps):
+            candidates = []
 
-        if not candidates:
-            return []
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        # Compare every candidate to the global leader at this depth.
-        best_score = candidates[0][1]
-        cutoff = best_score - prune_delta
-        beams = [(seq, s) for seq, s in candidates[:beam_width] if s >= cutoff]
-        if all(seq and seq[-1] == eos_id for seq, _ in beams):
-            break
-    return beams
+            for tokens, score in beams:
 
+                # Preserve completed beams
+                if tokens and tokens[-1] == self.eos_id:
+                    candidates.append((tokens, score))
+                    continue
 
-def step(prefix):
-    return torch.tensor(ROWS[prefix], dtype=torch.float64).log()
+                logits = step(tokens)       # (V,)
 
+                # Validate logits
+                if (
+                    not isinstance(logits, torch.Tensor)
+                    or logits.ndim != 1
+                    or logits.numel() == 0
+                    or not logits.is_floating_point()
+                ):
+                    raise ValueError("Expected nonempty 1-D floating tensor")
 
-# Token IDs in the table are the positions of A, B, X, Y, Z.
-TOKENS = "ABXYZ"
-ROWS = {
-    ():   [0.60, 0.40, 0.00, 0.00, 0.00],
-    (0,): [0.00, 0.00, 0.50, 0.30, 0.20],
-    (1,): [0.00, 0.00, 0.06, 0.90, 0.04],
-}
+                if torch.isnan(logits).any() or torch.isposinf(logits).any():
+                    raise ValueError("Logits contain NaN or +inf")
+
+                # Skip dead branches
+                if not torch.isfinite(logits).any():
+                    continue
+
+                log_probs = torch.log_softmax(
+                    logits, dim=-1
+                )                           # (V,)
+
+                k = min(self.beam_width, logits.numel())
+
+                values, indices = torch.topk(log_probs, k)
+                # values:  (K,)
+                # indices: (K,)
+
+                for value, token in zip(
+                    values.tolist(), indices.tolist()
+                ):
+                    if isfinite(value):
+                        candidates.append(
+                            (tokens + [token], score + value)
+                        )
+
+            # Global beam width pruning
+            candidates.sort(key=lambda x: x[1], reverse=True)
+            beams = candidates[:self.beam_width]
+
+            if not beams:
+                break
+
+            # Relative best-score pruning
+            cutoff = beams[0][1] - self.prune_delta
+            beams = [
+                (tokens, score)
+                for tokens, score in beams
+                if score >= cutoff
+            ]
+
+            # Early stopping
+            if all(tokens[-1] == self.eos_id for tokens, _ in beams):
+                break
+
+        return beams
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--beam-width", type=int, default=2)
     parser.add_argument("--prune-delta", type=float, default=float("inf"))
-    parser.add_argument("--input", help="JSON file with start, A, and B probability rows")
     args = parser.parse_args()
-    if args.input:
-        with open(args.input, encoding="utf-8") as source:
-            data = json.load(source)
-        for prefix, key in [((), "start"), ((0,), "A"), ((1,), "B")]:
-            row = data[key]
-            allowed = (0, 1) if key == "start" else (2, 3, 4)
-            if (len(row) != len(TOKENS)
-                    or any(not isfinite(p) or p < 0 for p in row)
-                    or any(p for i, p in enumerate(row) if i not in allowed)
-                    or not isclose(sum(row), 1.0)):
-                parser.error(f"Invalid {key} row: expected probabilities for the two-step tree")
-            ROWS[prefix] = row
 
-    for depth in (1, 2):
-        beams = beam_search(step, (), args.beam_width, args.prune_delta, depth)
-        labels = []
-        for prefix, score in beams:
-            name = "".join(TOKENS[token] for token in prefix)
-            labels.append(f"{name}={exp(score):.3f}")
-        print(f"step {depth}: " + ", ".join(labels))
+    vocab = ["<bos>", "A", "B", "X", "Y", "Z", "<eos>"]
+    transitions = torch.full(
+        (len(vocab), len(vocab)),
+        -torch.inf,
+        dtype=torch.float64,
+    )
+    transitions[0] = torch.tensor(
+        [-torch.inf, log(0.60), log(0.40), -torch.inf,
+         -torch.inf, -torch.inf, -torch.inf]
+    )
+    transitions[1] = torch.tensor(
+        [-torch.inf, -torch.inf, -torch.inf, log(0.50),
+         log(0.30), log(0.20), -torch.inf]
+    )
+    transitions[2] = torch.tensor(
+        [-torch.inf, -torch.inf, -torch.inf, log(0.06),
+         log(0.90), log(0.04), -torch.inf]
+    )
+
+    searcher = BeamSearch(
+        beam_width=args.beam_width,
+        eos_id=6,
+        prune_delta=args.prune_delta,
+    )
+    beams = searcher.search(
+        step=lambda tokens: transitions[tokens[-1]],
+        prompt=[0],
+        max_steps=2,
+    )
+
+    for tokens, score in beams:
+        sequence = " ".join(vocab[token] for token in tokens[1:])
+        print(
+            f"{sequence}: probability={torch.exp(torch.tensor(score)):.3f}, "
+            f"log_score={score:.4f}"
+        )
 ```
-{: file="beam_search_torch.py" }
 
-Run with beam width two and a score gap of 0.40. If needed, install PyTorch with `python3 -m pip install torch`.
+Run it with the same beam width and score gap:
 
 ```bash
-python3 beam_search_torch.py --input tree.json --beam-width 2 --prune-delta 0.40
+python3 pytorch_beam_search.py --beam-width 2 --prune-delta 0.40
 ```
 
-```text
-step 1: A=0.600
-step 2: AX=0.300
-```
-
-### Test the result
-
-The 0.40 run above checks a case where pruning removes B. To check both sides of the cutoff automatically, save the following as `test_tree.py` beside `tree.json`. It executes the script you name and compares its complete output against the two hand-calculated traces.
-
-```python
-import subprocess
-import sys
-
-script = sys.argv[1]
-expected = {
-    "0.40": ["step 1: A=0.600", "step 2: AX=0.300"],
-    "0.41": ["step 1: A=0.600, B=0.400", "step 2: BY=0.360, AX=0.300"],
-}
-for delta, trace in expected.items():
-    command = [sys.executable, script, "--input", "tree.json",
-               "--beam-width", "2", "--prune-delta", delta]
-    actual = subprocess.check_output(command, text=True).splitlines()
-    if actual != trace:
-        raise AssertionError(f"delta={delta}: expected {trace}, got {actual}")
-print(f"PASS: {script} matched both pruning thresholds")
-```
-{: file="test_tree.py" }
-
-Run the test for the implementation you copied:
-
-```bash
-python3 test_tree.py beam_search.py
-python3 test_tree.py beam_search_torch.py
-```
-
-Each invocation prints `PASS` with its script name. At 0.40 the best surviving path is AX (0.30). At 0.41, B survives long enough for BY (0.36) to win.
-
-Try changing the B row in `tree.json` to `[0, 0, 0.30, 0.66, 0.04]` and rerunning either decoder. BY now scores $$0.40 \times 0.66=0.264$$, so AX wins even when both prefixes survive. The test above checks the original input.
+It returns AX with probability 0.30. Set the score gap to 0.41 and it returns BY at 0.36.
 
 ## Using a language model
 
