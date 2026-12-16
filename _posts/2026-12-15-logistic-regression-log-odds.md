@@ -39,7 +39,7 @@ That is the defining connection in Chapter 6. The model is linear in **log odds*
 
 At a probability threshold of $0.5$, the decision boundary is where $z=0$. In two dimensions, that is a line. Moving across it changes which class has the larger predicted probability. Moving farther in the direction normal to the boundary increases $|z|$ and pushes the probability toward 0 or 1.
 
-![The left panel shows a learned probability boundary over overlapping synthetic classes, with separate training and held-out points. The right panel shows the sigmoid mapping a linear score of zero to probability 0.5.](/blog/assets/img/logistic-regression-log-odds.png)
+![The left panel shows a learned probability boundary over overlapping synthetic classes, with separate training and held-out points. The right panel shows the sigmoid mapping a linear score of zero to probability 0.5.](/assets/img/logistic-regression-log-odds.png)
 
 ## Learning the weights from labeled examples
 
